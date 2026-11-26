@@ -1,0 +1,170 @@
+whisper-server: API keys and no cross-origin access when keys are set
+
+Adds --api-key KEY (comma-separated for several) and --api-key-file FNAME, the
+same options as llama-server and sd-server. With a key, every route except "/"
+and "/health" requires "Authorization: Bearer <key>" or "X-Api-Key: <key>",
+requests that carry an Origin header are refused, and the server no longer
+sends "Access-Control-Allow-Origin: *". Without these options nothing changes.
+
+Without this, any web page open in a browser on the same computer could find
+the local port, use the server and probe which files exist through /load.
+
+diff --git a/examples/server/server.cpp b/examples/server/server.cpp
+index 9ef0205..f175279 100644
+--- a/examples/server/server.cpp
++++ b/examples/server/server.cpp
+@@ -67,6 +67,11 @@ struct server_params
+     int32_t write_timeout = 600;
+ 
+     bool ffmpeg_converter = false;
++
++    // Keys clients must send as "Authorization: Bearer <key>" or "X-Api-Key: <key>".
++    // When set, every route except "/" and "/health" requires one, and the server
++    // no longer allows cross-origin browser requests.
++    std::vector<std::string> api_keys;
+ };
+ 
+ struct whisper_params {
+@@ -175,6 +180,8 @@ void whisper_print_usage(int /*argc*/, char ** argv, const whisper_params & para
+     fprintf(stderr, "  --inference-path PATH,                 [%-7s] Inference path for all requests\n",                         sparams.inference_path.c_str());
+     fprintf(stderr, "  --convert,                             [%-7s] Convert audio to WAV, requires ffmpeg on the server\n",     sparams.ffmpeg_converter ? "true" : "false");
+     fprintf(stderr, "  --tmp-dir,                             [%-7s] Temporary directory for ffmpeg transcoded files\n",         sparams.tmp_dir.c_str());
++    fprintf(stderr, "  --api-key KEY,                         [%-7s] API key clients must send; comma-separated for several\n", sparams.api_keys.empty() ? "none" : "set");
++    fprintf(stderr, "  --api-key-file FNAME,                  [%-7s] File with API keys, one per line\n",                        "");
+     fprintf(stderr, "  -sns,      --suppress-nst              [%-7s] suppress non-speech tokens\n",                              params.suppress_nst ? "true" : "false");
+     fprintf(stderr, "  -nth N,    --no-speech-thold N         [%-7.2f] no speech threshold\n",                                   params.no_speech_thold);
+     fprintf(stderr, "  -ng,       --no-gpu                    [%-7s] do not use gpu\n",                                          params.use_gpu ? "false" : "true");
+@@ -195,6 +202,76 @@ void whisper_print_usage(int /*argc*/, char ** argv, const whisper_params & para
+     fprintf(stderr, "\n");
+ }
+ 
++static std::string trim_key(const std::string & s) {
++    const char * ws = " \t\r\n";
++    const size_t b = s.find_first_not_of(ws);
++    if (b == std::string::npos) {
++        return "";
++    }
++    return s.substr(b, s.find_last_not_of(ws) - b + 1);
++}
++
++// Adds the keys in `list` (separated by `sep`); an empty list is an error.
++static bool add_api_keys(server_params & sparams, const std::string & list, char sep) {
++    size_t added = 0;
++    std::stringstream ss(list);
++    std::string item;
++    while (std::getline(ss, item, sep)) {
++        item = trim_key(item);
++        if (!item.empty()) {
++            sparams.api_keys.push_back(item);
++            added++;
++        }
++    }
++    if (added == 0) {
++        fprintf(stderr, "error: no API key given\n");
++        return false;
++    }
++    return true;
++}
++
++static bool read_api_key_file(server_params & sparams, const std::string & path) {
++    std::ifstream f(path);
++    if (!f) {
++        fprintf(stderr, "error: cannot read API key file '%s'\n", path.c_str());
++        return false;
++    }
++    std::stringstream buf;
++    buf << f.rdbuf();
++    return add_api_keys(sparams, buf.str(), '\n');
++}
++
++// Compares without stopping at the first difference.
++static bool same_key(const std::string & a, const std::string & b) {
++    if (a.size() != b.size()) {
++        return false;
++    }
++    unsigned char diff = 0;
++    for (size_t i = 0; i < a.size(); i++) {
++        diff |= (unsigned char) (a[i] ^ b[i]);
++    }
++    return diff == 0;
++}
++
++static bool request_has_api_key(const httplib::Request & req, const std::vector<std::string> & keys) {
++    std::string given;
++    const std::string auth = req.get_header_value("Authorization");
++    const std::string bearer = "Bearer ";
++    if (auth.size() > bearer.size() && auth.compare(0, bearer.size(), bearer) == 0) {
++        given = trim_key(auth.substr(bearer.size()));
++    } else {
++        given = trim_key(req.get_header_value("X-Api-Key"));
++    }
++    if (given.empty()) {
++        return false;
++    }
++    bool ok = false;
++    for (const auto & key : keys) {
++        ok |= same_key(given, key);
++    }
++    return ok;
++}
++
+ bool whisper_params_parse(int argc, char ** argv, whisper_params & params, server_params & sparams) {
+     if (const char * env_device = std::getenv("WHISPER_ARG_DEVICE")) {
+         params.gpu_device = std::stoi(env_device);
+@@ -255,6 +332,8 @@ bool whisper_params_parse(int argc, char ** argv, whisper_params & params, serve
+         else if (                   arg == "--inference-path")  { sparams.inference_path = argv[++i]; }
+         else if (                   arg == "--convert")         { sparams.ffmpeg_converter     = true; }
+         else if (                   arg == "--tmp-dir")         { sparams.tmp_dir     = argv[++i]; }
++        else if (                   arg == "--api-key")         { if (!add_api_keys(sparams, argv[++i], ','))  { return false; } }
++        else if (                   arg == "--api-key-file")    { if (!read_api_key_file(sparams, argv[++i])) { return false; } }
+ 
+         // Voice Activity Detection (VAD)
+         else if (                   arg == "--vad")                         { params.vad                         = true; }
+@@ -740,9 +819,34 @@ int main(int argc, char ** argv) {
+     state.store(SERVER_STATE_READY);
+ 
+ 
+-    svr->set_default_headers({{"Server", "whisper.cpp"},
+-                             {"Access-Control-Allow-Origin", "*"},
+-                             {"Access-Control-Allow-Headers", "content-type, authorization"}});
++    if (sparams.api_keys.empty()) {
++        svr->set_default_headers({{"Server", "whisper.cpp"},
++                                 {"Access-Control-Allow-Origin", "*"},
++                                 {"Access-Control-Allow-Headers", "content-type, authorization"}});
++    } else {
++        // With API keys, only "/" and "/health" are open, and no cross-origin browser access is
++        // allowed: a web page must not be able to use the server or probe files through /load.
++        svr->set_default_headers({{"Server", "whisper.cpp"}});
++        const std::string root = sparams.request_path + "/";
++        const std::string health = sparams.request_path + "/health";
++        svr->set_pre_routing_handler([&sparams, root, health](const Request & req, Response & res) {
++            if (req.path == root || req.path == health) {
++                return Server::HandlerResponse::Unhandled;
++            }
++            if (req.has_header("Origin")) {
++                res.status = 403;
++                res.set_content("{\"error\":\"cross-origin requests are not allowed\"}", "application/json");
++                return Server::HandlerResponse::Handled;
++            }
++            if (!request_has_api_key(req, sparams.api_keys)) {
++                res.status = 401;
++                res.set_header("WWW-Authenticate", "Bearer");
++                res.set_content("{\"error\":\"invalid or missing API key\"}", "application/json");
++                return Server::HandlerResponse::Handled;
++            }
++            return Server::HandlerResponse::Unhandled;
++        });
++    }
+ 
+     std::string const default_content = R"(
+     <html>
+@@ -1252,6 +1356,9 @@ int main(int argc, char ** argv) {
+     });
+ 
+     svr->set_error_handler([](const Request &req, Response &res) {
++        if (res.status == 401 || res.status == 403) {
++            return; // keep the answer of the API key check
++        }
+         if (res.status == 400) {
+             res.set_content("Invalid request", "text/plain");
+         } else if (res.status != 500) {

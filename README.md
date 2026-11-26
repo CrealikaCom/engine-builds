@@ -1,0 +1,55 @@
+# Crealika engine builds
+
+Prebuilt servers of open-source AI engines for [Crealika Desktop](https://github.com/CrealikaCom):
+the launcher downloads them, checks their SHA-256 and runs one shared process for all local
+services. This repository holds only the build recipes; the engines belong to their authors.
+
+We build an engine here only when its own releases do not fit:
+
+| Engine | What we build | Why |
+| --- | --- | --- |
+| [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | Linux x64: CPU, Vulkan | Upstream Linux builds need glibc 2.43, which only the newest distributions have. Windows builds are used from upstream as they are. |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Linux x64 and Windows x64: CPU | Upstream `whisper-server` has no API key and allows requests from any web page. We add `--api-key` (see [the patch](engines/whisper/patches/0001-server-api-key.patch)). |
+
+llama.cpp is used from its upstream releases.
+
+## Releases
+
+Each release is tagged `<engine>-<version>`, for example `whisper-b5907`, and holds one archive
+per target, named `<engine>-<version>-<os>-<arch>-<accelerator>.tar.gz` (`.zip` for Windows),
+plus `SHA256SUMS`. An archive has one top folder with:
+
+- the server (`sd-server`, `whisper-server`) and the libraries it loads;
+- the license files of the engine and the libraries it includes;
+- `BUILD.txt`: the exact upstream commit, the patches applied and the workflow run that built it.
+
+Linux builds are made on Ubuntu 22.04 and need glibc 2.35 or newer: Ubuntu 22.04, Debian 12,
+Fedora 36 and later. The build fails if any file needs a newer glibc.
+
+Every build is started with an API key and checked before it is packed: it must answer, refuse
+requests without the key or with a wrong one, refuse requests from web pages, and work with the
+key (whisper.cpp also transcribes a sample).
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `engines/<engine>/source.json` | Upstream repository, pinned commit and version |
+| `engines/<engine>/patches/*.patch` | Patches applied in name order |
+| `.github/workflows/<engine>.yml` | Build, check and release |
+| `scripts/` | Shared steps: reading the pin, applying patches, the glibc check, the smoke test, packing |
+
+## Updating an engine
+
+1. Change `version` and `commit` (the full hash) in `engines/<engine>/source.json`.
+2. Check that the patches still apply. Push to `main`: the workflow builds and tests every
+   target without publishing.
+3. Tag the commit `<engine>-<version>` and push the tag. The workflow builds again and publishes
+   the release.
+4. Point the engine catalog of Crealika Desktop at the new archives.
+
+## License
+
+The build recipes are licensed under the [Apache License 2.0](LICENSE). The engines keep their
+own licenses (MIT), included in every archive. The patches are offered under the license of the
+engine they change. See [NOTICE](NOTICE) and [TRADEMARKS.md](TRADEMARKS.md).

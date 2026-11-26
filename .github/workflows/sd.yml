@@ -1,0 +1,138 @@
+# stable-diffusion.cpp: Linux x64 builds for CPU and Vulkan on Ubuntu 22.04, so they run on
+# distributions with glibc 2.35 and newer. Windows builds from the upstream release are used as
+# they are. Pushing the tag sd-<version> publishes a release.
+name: sd.cpp
+
+on:
+  push:
+    branches: [main]
+    tags: ['sd-*']
+    paths:
+      - 'engines/sd/**'
+      - 'scripts/**'
+      - '.github/workflows/sd.yml'
+  pull_request:
+    paths:
+      - 'engines/sd/**'
+      - 'scripts/**'
+      - '.github/workflows/sd.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      repository: ${{ steps.pin.outputs.repository }}
+      commit: ${{ steps.pin.outputs.commit }}
+      version: ${{ steps.pin.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: pin
+        run: scripts/source.sh sd "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: source
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        accel: [cpu, vulkan]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check out the engine
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ needs.source.outputs.repository }}
+          ref: ${{ needs.source.outputs.commit }}
+          submodules: recursive
+          path: src
+
+      - name: Apply patches
+        run: scripts/apply-patches.sh sd src
+
+      # The server embeds a web page built with pnpm; its "/" answers without a key and serves
+      # as the health check.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.15.1
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential
+          if [ "${{ matrix.accel }}" = vulkan ]; then
+            wget -qO - https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo apt-key add -
+            sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
+            sudo apt-get update
+            sudo apt-get install -y vulkan-sdk mesa-vulkan-drivers
+          fi
+
+      - name: Build
+        run: |
+          extra=""
+          [ "${{ matrix.accel }}" = vulkan ] && extra="-DSD_VULKAN=ON"
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release \
+            -DSD_BUILD_SHARED_LIBS=ON -DSD_BUILD_SHARED_GGML_LIB=ON \
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN' $extra
+          cmake --build build --config Release -j "$(nproc)"
+
+      - name: Collect files
+        run: |
+          mkdir stage
+          cp -a build/bin/sd-server build/bin/*.so* stage/
+          cp src/LICENSE stage/LICENSE-stable-diffusion.cpp.txt
+          cp src/ggml/LICENSE stage/LICENSE-ggml.txt
+          cp src/thirdparty/libwebm/LICENSE.TXT stage/LICENSE-libwebm.txt
+          cp src/thirdparty/libwebp/COPYING stage/LICENSE-libwebp.txt
+          ls -la stage
+
+      - name: Check glibc
+        run: scripts/check-glibc.sh stage 2.35
+
+      - name: Smoke test
+        run: scripts/smoke.sh sd stage
+
+      - name: Package
+        run: scripts/package.sh sd "${{ needs.source.outputs.version }}" "linux-x64-${{ matrix.accel }}" stage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-linux-x64-${{ matrix.accel }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/sd-')
+    needs: [source, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: https://github.com/${{ needs.source.outputs.repository }}/tree/${{ needs.source.outputs.commit }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
+            --title "stable-diffusion.cpp ${{ needs.source.outputs.version }}" \
+            --notes "Linux x64 builds of stable-diffusion.cpp ${{ needs.source.outputs.version }} ($SOURCE) for glibc 2.35 and newer (Ubuntu 22.04, Debian 12 and later)."

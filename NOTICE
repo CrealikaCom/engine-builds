@@ -1,0 +1,13 @@
+Crealika engine builds
+Copyright 2026 Crealika
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The engines built here belong to their authors and keep their own licenses:
+stable-diffusion.cpp (MIT) and whisper.cpp (MIT). Every release archive
+includes the license files of the engine it contains.
+
+The patches in engines/*/patches change those engines and are offered under
+the license of the engine they change (MIT), so they can be contributed back.
+
+The Crealika name is not licensed under the Apache License. See TRADEMARKS.md.
