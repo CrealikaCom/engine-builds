@@ -5,7 +5,7 @@
 set -euo pipefail
 dir=$1
 device=${2:-}
-command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+[ "$(uname)" != Darwin ] || sha256sum() { shasum -a 256 "$@"; }
 source=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a
 mkdir -p build/models
 while read -r sha name; do

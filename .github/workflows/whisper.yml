@@ -128,7 +128,7 @@ jobs:
 
       - name: Smoke test
         run: |
-          command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+          [ "$(uname)" != Darwin ] || sha256sum() { shasum -a 256 "$@"; }
           curl -sSL "$TEST_MODEL_URL" -o "$RUNNER_TEMP/model.bin"
           echo "$TEST_MODEL_SHA256  $RUNNER_TEMP/model.bin" | sha256sum -c
           scripts/smoke.sh whisper stage "$RUNNER_TEMP/model.bin" src/samples/jfk.wav
