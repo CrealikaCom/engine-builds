@@ -1,1 +1,3 @@
 *.sh text eol=lf
+# acestep.cpp is checked out with LF everywhere, so its patches must be too.
+engines/ace-step/patches/*.patch text eol=lf
