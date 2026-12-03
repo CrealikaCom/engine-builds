@@ -11,6 +11,7 @@ We build an engine here only when its own releases do not fit:
 | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | Linux x64: CPU, Vulkan | Upstream Linux builds need glibc 2.43, which only the newest distributions have. Windows builds are used from upstream as they are. |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Linux x64 and Windows x64: CPU | Upstream `whisper-server` has no API key and allows requests from any web page. We add `--api-key` (see [the patch](engines/whisper/patches/0001-server-api-key.patch)). |
 | [audio.cpp](https://github.com/0xShug0/audio.cpp) | Linux x64 and Windows x64: CPU, Vulkan; only the Qwen3-TTS and Higgs Audio v3 families | Upstream `audiocpp_server` has no API key, and its routes can load models and read folders. We add `--api-key`, and `--model` to serve one GGUF without a config file (see [the patch](engines/audio/patches/0001-server-api-key-and-model.patch)). |
+| [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) | Linux x64 and Windows x64: CPU, Vulkan; the command-line tools `ace-lm` and `ace-synth` | Upstream has no releases. A service runs the tools directly, so there is no server and no API key. |
 
 llama.cpp is used from its upstream releases.
 
@@ -20,16 +21,18 @@ Each release is tagged `<engine>-<version>`, for example `whisper-b5907`, and ho
 per target, named `<engine>-<version>-<os>-<arch>-<accelerator>.tar.gz` (`.zip` for Windows),
 plus `SHA256SUMS`. An archive has one top folder with:
 
-- the server (`sd-server`, `whisper-server`, `audiocpp_server`) and the libraries it loads;
+- the server (`sd-server`, `whisper-server`, `audiocpp_server`) or the tools (`ace-lm`,
+  `ace-synth`), and the libraries they load;
 - the license files of the engine and the libraries it includes;
 - `BUILD.txt`: the exact upstream commit, the patches applied and the workflow run that built it.
 
 Linux builds are made on Ubuntu 22.04 and need glibc 2.35 or newer: Ubuntu 22.04, Debian 12,
 Fedora 36 and later. The build fails if any file needs a newer glibc.
 
-Every build is started with an API key and checked before it is packed: it must answer, refuse
+Every server build is started with an API key and checked before it is packed: it must answer, refuse
 requests without the key or with a wrong one, refuse requests from web pages, and work with the
-key (whisper.cpp also transcribes a sample).
+key (whisper.cpp also transcribes a sample). For acestep.cpp, the
+check is that both tools start and find their compute libraries.
 
 ## Layout
 

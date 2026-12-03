@@ -4,7 +4,8 @@ Copyright 2026 Crealika
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 The engines built here belong to their authors and keep their own licenses:
-stable-diffusion.cpp (MIT), whisper.cpp (MIT) and audio.cpp (Apache-2.0).
+stable-diffusion.cpp (MIT), whisper.cpp (MIT), audio.cpp (Apache-2.0) and
+acestep.cpp (MIT).
 Every release archive includes the license files of the engine it contains.
 
 The patches in engines/*/patches change those engines and are offered under
