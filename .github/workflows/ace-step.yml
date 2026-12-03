@@ -150,6 +150,10 @@ jobs:
           done
           if [ "$VULKAN" = ON ]; then ls stage | grep -i 'ggml-vulkan'; fi
 
+      - name: Generate a track
+        if: matrix.accel == 'cpu'
+        run: bash engines/ace-step/generate.sh stage
+
       - name: Package
         run: scripts/package.sh ace-step "${{ needs.source.outputs.version }}" "${{ matrix.target }}" stage
 

@@ -31,8 +31,8 @@ Fedora 36 and later. The build fails if any file needs a newer glibc.
 
 Every server build is started with an API key and checked before it is packed: it must answer, refuse
 requests without the key or with a wrong one, refuse requests from web pages, and work with the
-key (whisper.cpp also transcribes a sample). For acestep.cpp, the
-check is that both tools start and find their compute libraries.
+key (whisper.cpp also transcribes a sample). For acestep.cpp, both tools
+must start and find their compute libraries, and the CPU builds generate a short track.
 
 ## Layout
 
