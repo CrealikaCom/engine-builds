@@ -1,0 +1,257 @@
+audiocpp_server: API keys, and one model from the command line
+
+Adds --api-key KEY (comma-separated or repeated for several) and
+--api-key-file FNAME, the same options as llama-server, sd-server and our
+whisper-server. With a key, every route except "GET /" and "GET /health"
+requires "Authorization: Bearer <key>" or "X-Api-Key: <key>", and requests
+that carry an Origin header are refused. Without these options nothing
+changes.
+
+Without this, any program or web page on the same computer could find the
+local port, run the models and, through the UI routes, read and delete files.
+
+Adds --model PATH, which serves one GGUF converted by audio.cpp without a
+--config file: the model family is read from the file's own metadata
+(audiocpp.model_spec.family). The model loads with the first request, and
+--threads defaults to half the hardware threads. --model-id and --model-task
+set the entry's id and task.
+
+diff --git a/app/server/config.h b/app/server/config.h
+index fd259be..09918e7 100644
+--- a/app/server/config.h
++++ b/app/server/config.h
+@@ -74,6 +74,10 @@ struct ServerConfig {
+     std::string host = "127.0.0.1";
+     int port = 8080;
+     std::string cors_origins = "";
++    // Keys clients must send as "Authorization: Bearer <key>" or "X-Api-Key: <key>".
++    // When set, every route except "/" and "/health" requires one, and requests from
++    // web pages (with an Origin header) are refused.
++    std::vector<std::string> api_keys;
+     bool ui_enabled = true;
+     // Whether the UI was asked for (--ui, or "ui": true in the config file) rather
+     // than on by default.
+diff --git a/app/server/main.cpp b/app/server/main.cpp
+index 647bfcf..d96c28a 100644
+--- a/app/server/main.cpp
++++ b/app/server/main.cpp
+@@ -3,21 +3,27 @@
+ #include "runtime.h"
+ #include "parallel_runtime.h"
+ #include "parallel_http.h"
++#include "request_dispatch.h"
+ 
+ #include "../cli/args.h"
+ #include "../common/build_info.h"
+ 
++#include "engine/framework/assets/gguf_metadata.h"
+ #include "engine/framework/audio/resampling.h"
+ #include "engine/framework/core/backend.h"
+ #include "engine/framework/core/load_progress.h"
+ #include "engine/framework/debug/trace.h"
+ 
++#include <algorithm>
+ #include <csignal>
+ #include <filesystem>
++#include <fstream>
++#include <sstream>
+ #include <iostream>
+ #include <optional>
+ #include <stdexcept>
+ #include <string>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -127,6 +133,16 @@ void print_help() {
+         << "  --frontend-option key=value      listener-specific option; may be repeated\n"
+         << "  --cors-origins \"*\"              experimental; disabled by default. Allows browser\n"
+         << "                                   requests from any origin for trusted local demos only\n"
++        << "  --api-key <key>                  API key clients must send as \"Authorization: Bearer <key>\"\n"
++        << "                                   or \"X-Api-Key\"; comma-separated or repeated for several.\n"
++        << "                                   With a key only GET / and /health are open, and requests\n"
++        << "                                   with an Origin header are refused\n"
++        << "  --api-key-file <path>            file with API keys, one per line\n"
++        << "  --model <path>                   serve one audio.cpp GGUF without --config; its family is\n"
++        << "                                   read from the file, loaded by the first request;\n"
++        << "                                   --threads defaults to half the hardware threads\n"
++        << "  --model-id <id>                  id of the --model entry; default \"model\"\n"
++        << "  --model-task <task>              task of the --model entry; default \"tts\"\n"
+         << "  --load-progress 0|1              with --log/--log-file, emit model-load progress keys\n"
+         << "                                   (runtime.load.phase, <store>.weights.upload_progress,\n"
+         << "                                   server.load.progress); default 0 (no new log lines)\n"
+@@ -171,6 +187,38 @@ void print_help() {
+         << "       run a built-in multi-model recipe; set stream=true for SSE\n";
+ }
+ 
++// Adds the keys in `list`, separated by `sep`; blank entries are skipped.
++void add_api_keys(minitts::server::ServerConfig & config, const std::string & list, char sep) {
++    std::stringstream ss(list);
++    std::string item;
++    while (std::getline(ss, item, sep)) {
++        item = minitts::server::trim_api_key(item);
++        if (!item.empty()) {
++            config.api_keys.push_back(item);
++        }
++    }
++}
++
++// One model from the command line: the family comes from the GGUF metadata that
++// audio.cpp writes when it converts a checkpoint (audiocpp.model_spec.family).
++minitts::server::ServerModelConfig model_from_path(const std::filesystem::path & path,
++                                                   const std::string & id,
++                                                   const std::string & task) {
++    const engine::assets::GgufMetadata metadata(path);
++    const auto family = metadata.find_string("audiocpp.model_spec.family");
++    if (!family.has_value() || family->empty()) {
++        throw std::runtime_error("--model needs an audio.cpp GGUF with audiocpp.model_spec.family: " + path.string());
++    }
++    minitts::server::ServerModelConfig model;
++    model.id = id;
++    model.family = *family;
++    model.path = path;
++    model.task = task;
++    // Loaded by the first request, so a large model on a slow disk does not delay /health.
++    model.lazy = true;
++    return model;
++}
++
+ }  // namespace
+ 
+ int main(int argc, char ** argv) {
+@@ -195,8 +243,12 @@ int main(int argc, char ** argv) {
+         if (parallel_jobs) { engine::io::json::enable_serialized_json_parsing(); }
+         const auto config_path = arg_value(argc, argv, "--config");
+         const bool ui_requested = has_arg(argc, argv, "--ui");
+-        if (!config_path.has_value() && !ui_requested) {
+-            throw std::runtime_error("missing required --config argument (or use --ui for the native WebUI)");
++        const auto model_path = arg_value(argc, argv, "--model");
++        if (config_path.has_value() && model_path.has_value()) {
++            throw std::runtime_error("use either --config or --model, not both");
++        }
++        if (!config_path.has_value() && !model_path.has_value() && !ui_requested) {
++            throw std::runtime_error("missing required --config argument (or use --model, or --ui for the native WebUI)");
+         }
+         const auto log_file = arg_value(argc, argv, "--log-file");
+         engine::debug::configure_logging(engine::debug::LoggingConfig{
+@@ -226,9 +278,32 @@ int main(int argc, char ** argv) {
+         auto config = config_path.has_value()
+             ? minitts::server::load_server_config(*config_path, parallel_jobs)
+             : minitts::server::ServerConfig{};
+-        if (!config_path.has_value()) {
++        if (!config_path.has_value() && !model_path.has_value()) {
+             config.lazy_load = true;
+         }
++        if (model_path.has_value()) {
++            config.models.push_back(model_from_path(
++                std::filesystem::path(*model_path),
++                arg_value(argc, argv, "--model-id").value_or("model"),
++                arg_value(argc, argv, "--model-task").value_or("tts")));
++            // Without --threads: the physical cores of most processors.
++            config.threads = std::max(1, static_cast<int>(std::thread::hardware_concurrency() / 2));
++        }
++        for (const auto & list : arg_values(argc, argv, "--api-key")) {
++            add_api_keys(config, list, ',');
++        }
++        if (const auto key_file = arg_value(argc, argv, "--api-key-file")) {
++            std::ifstream in(*key_file);
++            if (!in) {
++                throw std::runtime_error("cannot read --api-key-file: " + *key_file);
++            }
++            std::stringstream text;
++            text << in.rdbuf();
++            add_api_keys(config, text.str(), '\n');
++        }
++        if ((has_arg(argc, argv, "--api-key") || has_arg(argc, argv, "--api-key-file")) && config.api_keys.empty()) {
++            throw std::runtime_error("--api-key and --api-key-file need at least one key");
++        }
+         if (ui_requested) {
+             config.ui_enabled = true;
+             config.ui_requested = true;
+diff --git a/app/server/request_dispatch.h b/app/server/request_dispatch.h
+index 7346aec..87e4610 100644
+--- a/app/server/request_dispatch.h
++++ b/app/server/request_dispatch.h
+@@ -11,17 +11,82 @@
+ #include <optional>
+ #include <string>
+ #include <utility>
++#include <vector>
+ 
+ namespace minitts::server {
+ 
+ // Shares HTTP protocol dispatch without coupling the legacy and parallel
+ // runtime state or lifecycle implementations.
++// Compares two keys in time that depends only on their lengths.
++inline bool same_api_key(const std::string &a, const std::string &b) {
++  if (a.size() != b.size()) {
++    return false;
++  }
++  unsigned char diff = 0;
++  for (size_t i = 0; i < a.size(); ++i) {
++    diff |= static_cast<unsigned char>(a[i] ^ b[i]);
++  }
++  return diff == 0;
++}
++
++inline std::string trim_api_key(const std::string &s) {
++  const char *ws = " \t\r\n";
++  const size_t begin = s.find_first_not_of(ws);
++  if (begin == std::string::npos) {
++    return "";
++  }
++  return s.substr(begin, s.find_last_not_of(ws) - begin + 1);
++}
++
++// With API keys configured: the answer for a request that may not go on, or nothing.
++// Header names arrive lowercased from the HTTP layer.
++inline std::optional<HttpResponse> check_api_key(const std::vector<std::string> &keys,
++                                                 const HttpRequest &request) {
++  if (keys.empty()) {
++    return std::nullopt;
++  }
++  if (request.method == "GET" &&
++      (request.path == "/" || request.path == "/health")) {
++    return std::nullopt;
++  }
++  const auto header = [&](const char *name) -> std::string {
++    const auto it = request.headers.find(name);
++    return it == request.headers.end() ? std::string() : it->second;
++  };
++  if (request.headers.count("origin") != 0) {
++    return error_response(403, "cross-origin requests are not allowed", "forbidden");
++  }
++  std::string given;
++  const std::string auth = header("authorization");
++  const std::string bearer = "Bearer ";
++  if (auth.size() > bearer.size() && auth.compare(0, bearer.size(), bearer) == 0) {
++    given = trim_api_key(auth.substr(bearer.size()));
++  } else {
++    given = trim_api_key(header("x-api-key"));
++  }
++  bool ok = false;
++  if (!given.empty()) {
++    for (const auto &key : keys) {
++      ok |= same_api_key(given, key);
++    }
++  }
++  if (!ok) {
++    auto response = error_response(401, "invalid or missing API key", "unauthorized");
++    response.headers["WWW-Authenticate"] = "Bearer";
++    return response;
++  }
++  return std::nullopt;
++}
++
+ struct RequestDispatcher {
+   template <typename State>
+   static HttpResponse handle(State &state, const HttpRequest &request,
+                              bool use_frontends,
+                              const std::function<std::optional<HttpResponse>(const HttpRequest &)> &
+                                  additional_routes = {}) {
++    if (auto refused = check_api_key(state.config_.api_keys, request)) {
++      return *refused;
++    }
+     HttpResponse response;
+     const std::string allowed_origin = state.get_allowed_origin(request);
+     try {

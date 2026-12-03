@@ -4,6 +4,7 @@
 # with the key.
 # Usage: scripts/smoke.sh sd <bin dir>
 #        scripts/smoke.sh whisper <bin dir> <model file> <audio file>
+#        scripts/smoke.sh audio <bin dir>
 set -euo pipefail
 engine=$1
 dir=$2
@@ -27,6 +28,12 @@ case $engine in
     "$(exe whisper-server)" --host 127.0.0.1 --port $port --api-key "$key" -m "$3" >"$log" 2>&1 &
     ready=/health
     api=/inference
+    ;;
+  audio)
+    # Without a model: the web UI mode starts with none, and it is turned off again.
+    "$(exe audiocpp_server)" --ui --no-ui --backend cpu --host 127.0.0.1 --port $port --api-key "$key" >"$log" 2>&1 &
+    ready=/health
+    api=/v1/models
     ;;
   *) echo "unknown engine: $engine" >&2; exit 1 ;;
 esac
@@ -52,11 +59,16 @@ expect() {
 }
 
 expect 200 "ready ($ready)" "$url$ready"
-if [ "$engine" = sd ]; then
+if [ "$engine" = sd ] || [ "$engine" = audio ]; then
   expect 401 "no key" "$url$api"
   expect 401 "wrong key" -H "Authorization: Bearer wrong" "$url$api"
   expect 403 "web page origin" -H "Origin: https://example.com" -H "Authorization: Bearer $key" "$url$api"
   expect 200 "with key" -H "Authorization: Bearer $key" "$url$api"
+  if [ "$engine" = audio ]; then
+    expect 200 "with X-Api-Key" -H "X-Api-Key: $key" "$url$api"
+    expect 401 "load a model without key" -X POST -d '{}' "$url/v1/models/load"
+    expect 401 "speech without key" -X POST -H "Content-Type: application/json" -d '{}' "$url/v1/audio/speech"
+  fi
 else
   audio=$4
   expect 401 "no key" -F "file=@$audio" "$url$api"

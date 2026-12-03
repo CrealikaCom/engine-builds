@@ -10,6 +10,7 @@ We build an engine here only when its own releases do not fit:
 | --- | --- | --- |
 | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | Linux x64: CPU, Vulkan | Upstream Linux builds need glibc 2.43, which only the newest distributions have. Windows builds are used from upstream as they are. |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Linux x64 and Windows x64: CPU | Upstream `whisper-server` has no API key and allows requests from any web page. We add `--api-key` (see [the patch](engines/whisper/patches/0001-server-api-key.patch)). |
+| [audio.cpp](https://github.com/0xShug0/audio.cpp) | Linux x64 and Windows x64: CPU, Vulkan; only the Qwen3-TTS and Higgs Audio v3 families | Upstream `audiocpp_server` has no API key, and its routes can load models and read folders. We add `--api-key`, and `--model` to serve one GGUF without a config file (see [the patch](engines/audio/patches/0001-server-api-key-and-model.patch)). |
 
 llama.cpp is used from its upstream releases.
 
@@ -19,7 +20,7 @@ Each release is tagged `<engine>-<version>`, for example `whisper-b5907`, and ho
 per target, named `<engine>-<version>-<os>-<arch>-<accelerator>.tar.gz` (`.zip` for Windows),
 plus `SHA256SUMS`. An archive has one top folder with:
 
-- the server (`sd-server`, `whisper-server`) and the libraries it loads;
+- the server (`sd-server`, `whisper-server`, `audiocpp_server`) and the libraries it loads;
 - the license files of the engine and the libraries it includes;
 - `BUILD.txt`: the exact upstream commit, the patches applied and the workflow run that built it.
 
@@ -51,5 +52,5 @@ key (whisper.cpp also transcribes a sample).
 ## License
 
 The build recipes are licensed under the [Apache License 2.0](LICENSE). The engines keep their
-own licenses (MIT), included in every archive. The patches are offered under the license of the
+own licenses (MIT, Apache-2.0), included in every archive. The patches are offered under the license of the
 engine they change. See [NOTICE](NOTICE) and [TRADEMARKS.md](TRADEMARKS.md).
