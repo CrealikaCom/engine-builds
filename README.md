@@ -11,7 +11,7 @@ We build an engine here only when its own releases do not fit:
 | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | Linux x64: CPU, Vulkan | Upstream Linux builds need glibc 2.43, which only the newest distributions have. Windows builds are used from upstream as they are. |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Linux x64 and Windows x64: CPU | Upstream `whisper-server` has no API key and allows requests from any web page. We add `--api-key` (see [the patch](engines/whisper/patches/0001-server-api-key.patch)). |
 | [audio.cpp](https://github.com/0xShug0/audio.cpp) | Linux x64 and Windows x64: CPU, Vulkan; only the Qwen3-TTS and Higgs Audio v3 families | Upstream `audiocpp_server` has no API key, and its routes can load models and read folders. We add `--api-key`, and `--model` to serve one GGUF without a config file (see [the patch](engines/audio/patches/0001-server-api-key-and-model.patch)). |
-| [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) | Linux x64 and Windows x64: CPU, Vulkan; the command-line tools `ace-lm` and `ace-synth` | Upstream has no releases. A service runs the tools directly, so there is no server and no API key. |
+| [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) | Linux x64 and Windows x64: CPU, Vulkan; the command-line tools `ace-lm`, `ace-synth` and `mp3-codec` | Upstream has no releases. A service runs the tools directly, so there is no server and no API key. |
 
 llama.cpp is used from its upstream releases.
 
@@ -31,7 +31,7 @@ Fedora 36 and later. The build fails if any file needs a newer glibc.
 
 Every server build is started with an API key and checked before it is packed: it must answer, refuse
 requests without the key or with a wrong one, refuse requests from web pages, and work with the
-key (whisper.cpp also transcribes a sample). For acestep.cpp, both tools
+key (whisper.cpp also transcribes a sample). For acestep.cpp, `ace-lm` and `ace-synth`
 must start and find their compute libraries, and the CPU builds generate a short track.
 
 ## Layout

@@ -27,3 +27,10 @@ size=$(wc -c < build/track0.mp3)
 echo "track0.mp3: $size bytes"
 # 15 seconds at 128 kbit/s is about 240 kB.
 [ "$size" -gt 150000 ]
+
+# Loops are joined in WAV and encoded with mp3-codec.
+"$dir/mp3-codec" -i build/track0.mp3 -o build/track.wav
+"$dir/mp3-codec" -i build/track.wav -o build/loop.mp3 -b 192
+size=$(wc -c < build/loop.mp3)
+echo "loop.mp3: $size bytes"
+[ "$size" -gt 300000 ]

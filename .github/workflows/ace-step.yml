@@ -1,4 +1,4 @@
-# acestep.cpp: the command-line tools ace-lm and ace-synth for Linux x64 (Ubuntu 22.04, glibc 2.35
+# acestep.cpp: the command-line tools ace-lm, ace-synth and mp3-codec for Linux x64 (Ubuntu 22.04, glibc 2.35
 # and newer) and Windows x64, for CPU and Vulkan. Pushing the tag ace-step-<version> publishes a
 # release.
 name: acestep.cpp
@@ -99,18 +99,18 @@ jobs:
           cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=$VULKAN \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN'
-          cmake --build build --config Release --target ace-lm ace-synth -j "$(nproc)"
+          cmake --build build --config Release --target ace-lm ace-synth mp3-codec -j "$(nproc)"
           mkdir stage
-          cp -a build/ace-lm build/ace-synth build/*.so* stage/
+          cp -a build/ace-lm build/ace-synth build/mp3-codec build/*.so* stage/
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: |
           cmake -S src -B build -A x64 -DBUILD_SHARED_LIBS=ON \
             -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=$VULKAN
-          cmake --build build --config Release --target ace-lm ace-synth -j "$NUMBER_OF_PROCESSORS"
+          cmake --build build --config Release --target ace-lm ace-synth mp3-codec -j "$NUMBER_OF_PROCESSORS"
           mkdir stage
-          cp build/Release/ace-lm.exe build/Release/ace-synth.exe build/Release/*.dll stage/
+          cp build/Release/ace-lm.exe build/Release/ace-synth.exe build/Release/mp3-codec.exe build/Release/*.dll stage/
 
       # The Visual C++ runtime goes next to the tools, so they run without the redistributable
       # installed.
@@ -140,7 +140,7 @@ jobs:
         run: scripts/check-glibc.sh stage 2.35
 
       - name: Smoke test
-        # Both tools list the devices they found when asked for one that does not exist. The GPU
+        # ace-lm and ace-synth list the devices they found when asked for one that does not exist. The GPU
         # library must be there too, although the runner has no GPU.
         run: |
           for tool in ace-lm ace-synth; do
@@ -185,4 +185,4 @@ jobs:
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
             --title "acestep.cpp ${{ needs.source.outputs.version }}" \
-            --notes "acestep.cpp ${{ needs.source.outputs.version }} ($SOURCE): ace-lm and ace-synth for Linux x64 (glibc 2.35 and newer) and Windows x64."
+            --notes "acestep.cpp ${{ needs.source.outputs.version }} ($SOURCE): ace-lm, ace-synth and mp3-codec for Linux x64 (glibc 2.35 and newer) and Windows x64."
