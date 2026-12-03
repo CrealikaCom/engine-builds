@@ -17,6 +17,10 @@ exe() {
   if [ -f "$dir/$1.exe" ]; then echo "$dir/$1.exe"; else echo "$dir/$1"; fi
 }
 
+# The virtual GPU of the macOS runner is not like a real one: whisper transcribes on the CPU there.
+whisper_args=""
+[ "$(uname)" != Darwin ] || whisper_args=--no-gpu
+
 case $engine in
   sd)
     models=$(mktemp -d)
@@ -25,7 +29,7 @@ case $engine in
     api=/v1/models
     ;;
   whisper)
-    "$(exe whisper-server)" --host 127.0.0.1 --port $port --api-key "$key" -m "$3" >"$log" 2>&1 &
+    "$(exe whisper-server)" --host 127.0.0.1 --port $port --api-key "$key" -m "$3" $whisper_args >"$log" 2>&1 &
     ready=/health
     api=/inference
     ;;

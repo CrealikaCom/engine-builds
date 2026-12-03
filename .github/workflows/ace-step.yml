@@ -1,5 +1,5 @@
 # acestep.cpp: the command-line tools ace-lm, ace-synth and mp3-codec for Linux x64 (Ubuntu 22.04, glibc 2.35
-# and newer) and Windows x64, for CPU and Vulkan. Pushing the tag ace-step-<version> publishes a
+# and newer) and Windows x64, for CPU and Vulkan, and for macOS on Apple Silicon (Metal). Pushing the tag ace-step-<version> publishes a
 # release.
 name: acestep.cpp
 
@@ -58,6 +58,9 @@ jobs:
           - target: win-x64-vulkan
             os: windows-2022
             accel: vulkan
+          - target: macos-arm64-metal
+            os: macos-26
+            accel: metal
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -112,6 +115,17 @@ jobs:
           mkdir stage
           cp build/Release/ace-lm.exe build/Release/ace-synth.exe build/Release/mp3-codec.exe build/Release/*.dll stage/
 
+      # Self-contained programs: the libraries and the Metal shaders are built in.
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+          cmake --build build --config Release --target ace-lm ace-synth mp3-codec -j "$(sysctl -n hw.ncpu)"
+          mkdir stage
+          cp build/ace-lm build/ace-synth build/mp3-codec stage/
+
       # The Visual C++ runtime goes next to the tools, so they run without the redistributable
       # installed.
       - name: Add the Visual C++ runtime (Windows)
@@ -139,6 +153,10 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/check-glibc.sh stage 2.35
 
+      - name: Check the macOS build
+        if: runner.os == 'macOS'
+        run: scripts/check-macos.sh stage 13.3
+
       - name: Smoke test
         # ace-lm and ace-synth list the devices they found when asked for one that does not exist. The GPU
         # library must be there too, although the runner has no GPU.
@@ -150,9 +168,10 @@ jobs:
           done
           if [ "$VULKAN" = ON ]; then ls stage | grep -i 'ggml-vulkan'; fi
 
+      # The virtual GPU of the macOS runner is not like a real one, so the track is made on the CPU.
       - name: Generate a track
-        if: matrix.accel == 'cpu'
-        run: bash engines/ace-step/generate.sh stage
+        if: matrix.accel != 'vulkan'
+        run: bash engines/ace-step/generate.sh stage ${{ matrix.accel == 'metal' && 'CPU' || '' }}
 
       - name: Package
         run: scripts/package.sh ace-step "${{ needs.source.outputs.version }}" "${{ matrix.target }}" stage
@@ -185,4 +204,4 @@ jobs:
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
             --title "acestep.cpp ${{ needs.source.outputs.version }}" \
-            --notes "acestep.cpp ${{ needs.source.outputs.version }} ($SOURCE): ace-lm, ace-synth and mp3-codec for Linux x64 (glibc 2.35 and newer) and Windows x64."
+            --notes "acestep.cpp ${{ needs.source.outputs.version }} ($SOURCE): ace-lm, ace-synth and mp3-codec for Linux x64 (glibc 2.35 and newer), Windows x64 and macOS 13.3+ on Apple Silicon (Metal)."

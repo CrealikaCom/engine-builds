@@ -1,6 +1,6 @@
 # audio.cpp: builds for Linux x64 (Ubuntu 22.04, glibc 2.35 and newer) and Windows x64, for CPU and
-# Vulkan, with the patches in engines/audio/patches and only the model families that Crealika
-# Desktop uses. Pushing the tag audio-<version> publishes a release.
+# Vulkan, and for macOS on Apple Silicon (Metal), with the patches in engines/audio/patches and only
+# the model families that Crealika Desktop uses. Pushing the tag audio-<version> publishes a release.
 name: audio.cpp
 
 on:
@@ -60,6 +60,9 @@ jobs:
           - target: win-x64-vulkan
             os: windows-2022
             accel: vulkan
+          - target: macos-arm64-metal
+            os: macos-26
+            accel: metal
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -128,6 +131,15 @@ jobs:
           server=$(find build -name audiocpp_server.exe | head -1)
           cp "$(dirname "$server")"/*.exe "$(dirname "$server")"/*.dll stage/ 2>/dev/null || cp "$server" stage/
 
+      # One self-contained program: the libraries and the Metal shaders are built in.
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \n            -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS="$MODELS" -DAUDIOCPP_DEPLOYMENT_BUILD=ON \n            -DAUDIOCPP_VERSION="${{ needs.source.outputs.version }}" \n            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_METAL=ON \n            -DENGINE_ENABLE_NATIVE_CPU=OFF -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF \n            -DBUILD_SHARED_LIBS=OFF -DGGML_METAL_EMBED_LIBRARY=ON
+          cmake --build build --config Release --target audiocpp_server -j "$(sysctl -n hw.ncpu)"
+          mkdir stage
+          cp build/bin/audiocpp_server stage/
+
       # The Visual C++ runtime goes next to the server, so it runs without the redistributable
       # installed.
       - name: Add the Visual C++ runtime (Windows)
@@ -155,6 +167,10 @@ jobs:
       - name: Check glibc
         if: runner.os == 'Linux'
         run: scripts/check-glibc.sh stage 2.35
+
+      - name: Check the macOS build
+        if: runner.os == 'macOS'
+        run: scripts/check-macos.sh stage 13.3
 
       - name: Smoke test
         run: scripts/smoke.sh audio stage
@@ -190,4 +206,4 @@ jobs:
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
             --title "audio.cpp ${{ needs.source.outputs.version }}" \
-            --notes "audio.cpp ${{ needs.source.outputs.version }} ($SOURCE) for Linux x64 (glibc 2.35 and newer) and Windows x64, with API keys and the Qwen3-TTS and Higgs Audio v3 model families."
+            --notes "audio.cpp ${{ needs.source.outputs.version }} ($SOURCE) for Linux x64 (glibc 2.35 and newer), Windows x64 and macOS 13.3+ on Apple Silicon (Metal), with API keys and the Qwen3-TTS and Higgs Audio v3 model families."

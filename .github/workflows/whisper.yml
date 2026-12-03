@@ -1,6 +1,6 @@
-# whisper.cpp: CPU builds for Linux x64 (Ubuntu 22.04, glibc 2.35 and newer) and Windows x64,
-# with the patches in engines/whisper/patches. Pushing the tag whisper-<version> publishes a
-# release.
+# whisper.cpp: CPU builds for Linux x64 (Ubuntu 22.04, glibc 2.35 and newer) and Windows x64, and a
+# Metal build for macOS on Apple Silicon, with the patches in engines/whisper/patches. Pushing the
+# tag whisper-<version> publishes a release.
 name: whisper.cpp
 
 on:
@@ -52,6 +52,8 @@ jobs:
             os: ubuntu-22.04
           - target: win-x64-cpu
             os: windows-2022
+          - target: macos-arm64-metal
+            os: macos-26
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -90,6 +92,15 @@ jobs:
           mkdir stage
           cp build/bin/Release/whisper-server.exe build/bin/Release/*.dll stage/
 
+      # One self-contained program: the libraries and the Metal shaders are built in.
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \n            -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \n            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \n            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF
+          cmake --build build --config Release --target whisper-server -j "$(sysctl -n hw.ncpu)"
+          mkdir stage
+          cp build/bin/whisper-server stage/
+
       # The Visual C++ runtime goes next to the server, so it runs without the redistributable
       # installed.
       - name: Add the Visual C++ runtime (Windows)
@@ -111,8 +122,13 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/check-glibc.sh stage 2.35
 
+      - name: Check the macOS build
+        if: runner.os == 'macOS'
+        run: scripts/check-macos.sh stage 13.3
+
       - name: Smoke test
         run: |
+          command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
           curl -sSL "$TEST_MODEL_URL" -o "$RUNNER_TEMP/model.bin"
           echo "$TEST_MODEL_SHA256  $RUNNER_TEMP/model.bin" | sha256sum -c
           scripts/smoke.sh whisper stage "$RUNNER_TEMP/model.bin" src/samples/jfk.wav
@@ -148,4 +164,4 @@ jobs:
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
             --title "whisper.cpp ${{ needs.source.outputs.version }}" \
-            --notes "CPU builds of whisper.cpp ${{ needs.source.outputs.version }} ($SOURCE) for Linux x64 (glibc 2.35 and newer) and Windows x64, with the patches listed in BUILD.txt inside each archive."
+            --notes "whisper.cpp ${{ needs.source.outputs.version }} ($SOURCE) for Linux x64 (CPU, glibc 2.35 and newer), Windows x64 (CPU) and macOS 13.3+ on Apple Silicon (Metal), with the patches listed in BUILD.txt inside each archive."

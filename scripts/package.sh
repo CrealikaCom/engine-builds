@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs a build into dist/<engine>-<version>-<target>.tar.gz (Linux) or .zip (Windows): one top
+# Packs a build into dist/<engine>-<version>-<target>.tar.gz (Linux, macOS) or .zip (Windows): one top
 # folder with the server, its libraries, the engine's license files and BUILD.txt.
 # Usage: scripts/package.sh <engine> <version> <target> <stage dir>
 # The stage dir already holds the files to ship; BUILD.txt is added here.
@@ -32,7 +32,8 @@ if [[ $target == win-* ]]; then
   (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
   echo "dist/$name.zip"
 else
-  tar -C dist -czf "dist/$name.tar.gz" "$name"
+  # Without this, tar on macOS adds ._ files for extended attributes.
+  COPYFILE_DISABLE=1 tar -C dist -czf "dist/$name.tar.gz" "$name"
   echo "dist/$name.tar.gz"
 fi
 rm -rf "dist/$name"
