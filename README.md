@@ -13,6 +13,7 @@ We build an engine here only when its own releases do not fit:
 | [audio.cpp](https://github.com/0xShug0/audio.cpp) | Linux x64 and Windows x64: CPU, Vulkan; macOS arm64: Metal; only the Qwen3-TTS and Higgs Audio v3 families | Upstream `audiocpp_server` has no API key, and its routes can load models and read folders. We add `--api-key`, and `--model` to serve one GGUF without a config file (see [the patch](engines/audio/patches/0001-server-api-key-and-model.patch)). |
 | [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) | Linux x64 and Windows x64: CPU, Vulkan; macOS arm64: Metal; the command-line tools `ace-lm`, `ace-synth` and `mp3-codec` | Upstream has no releases. A service runs the tools directly, so there is no server and no API key. |
 | [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) | Linux x64 and Windows x64: CPU, Vulkan; macOS arm64: Metal; the command-line tool `yue-synth` | Upstream has no releases. A service runs the tool directly, so there is no server and no API key. |
+| [audio.cpp](https://github.com/0xShug0/audio.cpp) for Magenta RealTime 3 (engine `magenta`) | Linux x64 and Windows x64: CPU, Vulkan; macOS arm64: Metal; the command-line tool `audiocpp_cli` with only the Magenta RealTime 3 family | Upstream releases carry every model family, with their licenses (eSpeak NG is GPL), and Magenta RealTime 3 is newer than the last release. Music runs the tool directly, so there is no server and no API key. |
 
 llama.cpp is used from its upstream releases.
 
@@ -24,7 +25,7 @@ plus `SHA256SUMS`. A rebuild of the same upstream version gets a suffix: `whispe
 archive has one top folder with:
 
 - the server (`sd-server`, `whisper-server`, `audiocpp_server`) or the tools (`ace-lm`,
-  `ace-synth`, `yue-synth`), and the libraries they load;
+  `ace-synth`, `yue-synth`, `audiocpp_cli`), and the libraries they load;
 - the license files of the engine and the libraries it includes;
 - `BUILD.txt`: the exact upstream commit, the patches applied and the workflow run that built it.
 
@@ -37,7 +38,7 @@ the Metal shaders built in. They are tested on the CPU only: the runners have no
 Every server build is started with an API key and checked before it is packed: it must answer, refuse
 requests without the key or with a wrong one, refuse requests from web pages, and work with the
 key (whisper.cpp also transcribes a sample). For acestep.cpp, `ace-lm` and `ace-synth`
-must start and find their compute libraries, and the CPU and macOS builds generate a short track. `yue-synth` of yue2.cpp is checked the same way.
+must start and find their compute libraries, and the CPU and macOS builds generate a short track. `yue-synth` of yue2.cpp is checked the same way. `audiocpp_cli` of the `magenta` engine must list its devices and the Magenta RealTime 3 family, and the CPU and macOS builds make two seconds of music and a bass part for them.
 
 ## Layout
 
