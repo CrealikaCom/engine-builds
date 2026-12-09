@@ -1,0 +1,227 @@
+# audio.cpp for Magenta RealTime 3: the command-line tool audiocpp_cli with only that model family, for Linux x64
+# (Ubuntu 22.04, glibc 2.35 and newer) and Windows x64, for CPU and Vulkan, and for macOS on Apple Silicon (Metal).
+# Crealika Desktop Music runs it directly. Pushing the tag magenta-<version> publishes a release.
+name: audio.cpp (Magenta RealTime 3)
+
+on:
+  push:
+    branches: [main]
+    tags: ['magenta-*']
+    paths:
+      - 'engines/magenta/**'
+      - 'scripts/**'
+      - '.github/workflows/magenta.yml'
+  pull_request:
+    paths:
+      - 'engines/magenta/**'
+      - 'scripts/**'
+      - '.github/workflows/magenta.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The one model family in the build. The others pull in more code and licenses (eSpeak NG is GPL).
+  MODELS: magenta_realtime_3
+  VULKAN_VERSION: 1.4.357.0
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      repository: ${{ steps.pin.outputs.repository }}
+      commit: ${{ steps.pin.outputs.commit }}
+      version: ${{ steps.pin.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: pin
+        run: scripts/source.sh magenta "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64-cpu
+            os: ubuntu-22.04
+            accel: cpu
+          - target: linux-x64-vulkan
+            os: ubuntu-22.04
+            accel: vulkan
+          - target: win-x64-cpu
+            os: windows-2022
+            accel: cpu
+          - target: win-x64-vulkan
+            os: windows-2022
+            accel: vulkan
+          - target: macos-arm64-metal
+            os: macos-26
+            accel: metal
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VULKAN: ${{ matrix.accel == 'vulkan' && 'ON' || 'OFF' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check out the engine
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ needs.source.outputs.repository }}
+          ref: ${{ needs.source.outputs.commit }}
+          submodules: recursive
+          path: src
+
+      # No patches today; the step stays so that a patch only needs its file.
+      - name: Apply patches
+        run: |
+          git -C src config core.autocrlf false
+          git -C src reset --hard -q
+          scripts/apply-patches.sh magenta src
+
+      - name: Install the Vulkan SDK (Linux)
+        if: runner.os == 'Linux' && matrix.accel == 'vulkan'
+        run: |
+          wget -qO - https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo apt-key add -
+          sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
+          sudo apt-get update
+          sudo apt-get install -y vulkan-sdk mesa-vulkan-drivers
+
+      - name: Install the Vulkan SDK (Windows)
+        if: runner.os == 'Windows' && matrix.accel == 'vulkan'
+        shell: pwsh
+        run: |
+          curl.exe -sSfL -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\Bin"
+
+      # Portable: the CPU code is picked at run time, not built for the machine that compiles it.
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release \
+            -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS="$MODELS" -DAUDIOCPP_DEPLOYMENT_BUILD=ON \
+            -DAUDIOCPP_VERSION="${{ needs.source.outputs.version }}" \
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=$VULKAN \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN'
+          cmake --build build --config Release --target audiocpp_cli -j "$(nproc)"
+          mkdir stage
+          cp -a build/bin/audiocpp_cli build/bin/*.so* stage/
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S src -B build -A x64 \
+            -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS="$MODELS" -DAUDIOCPP_DEPLOYMENT_BUILD=ON \
+            -DAUDIOCPP_VERSION="${{ needs.source.outputs.version }}" \
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=$VULKAN \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DENGINE_ENABLE_CPU_ALL_VARIANTS=ON
+          cmake --build build --config Release --target audiocpp_cli -j "$NUMBER_OF_PROCESSORS"
+          mkdir stage
+          cli=$(find build -name audiocpp_cli.exe | head -1)
+          cp "$cli" "$(dirname "$cli")"/*.dll stage/
+
+      # One self-contained program: the libraries and the Metal shaders are built in.
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS="$MODELS" -DAUDIOCPP_DEPLOYMENT_BUILD=ON \
+            -DAUDIOCPP_VERSION="${{ needs.source.outputs.version }}" \
+            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_METAL=ON \
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_METAL_EMBED_LIBRARY=ON
+          cmake --build build --config Release --target audiocpp_cli -j "$(sysctl -n hw.ncpu)"
+          mkdir stage
+          cp build/bin/audiocpp_cli stage/
+
+      # The Visual C++ runtime goes next to the tool, so it runs without the redistributable installed.
+      - name: Add the Visual C++ runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object { $_.Name -match '^\d+\.' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          foreach ($set in 'Microsoft.VC*.CRT', 'Microsoft.VC*.OpenMP') {
+            $dir = Get-ChildItem "$($redist.FullName)\x64" -Directory -Filter $set | Select-Object -First 1
+            Copy-Item "$($dir.FullName)\*.dll" stage\
+          }
+          Get-ChildItem stage
+
+      - name: Add licenses
+        run: |
+          cp src/LICENSE stage/LICENSE-audio.cpp.txt
+          for d in ggml sentencepiece cJSON utf8proc libyaml; do
+            f=$(find "src/external/$d" -maxdepth 1 -iname 'license*' | head -1)
+            [ -n "$f" ] || { echo "no license for $d" >&2; exit 1; }
+            cp "$f" "stage/LICENSE-$d.txt"
+          done
+          ls -la stage
+
+      - name: Check glibc
+        if: runner.os == 'Linux'
+        run: scripts/check-glibc.sh stage 2.35
+
+      - name: Check the macOS build
+        if: runner.os == 'macOS'
+        run: scripts/check-macos.sh stage 13.3
+
+      # audiocpp_cli lists the devices it found and the model families it was built with. The GPU library must be
+      # there too, although the runner has no GPU.
+      - name: Smoke test
+        run: |
+          cli=stage/audiocpp_cli
+          [ ! -f "$cli.exe" ] || cli="$cli.exe"
+          out=$("$cli" --list-devices 2>&1)
+          echo "$out"
+          echo "$out" | grep -q CPU
+          "$cli" --list-loaders | grep magenta_realtime_3
+          if [ "$VULKAN" = ON ]; then ls stage | grep -i 'ggml-vulkan'; fi
+
+      # The virtual GPU of the macOS runner is not like a real one, so the music is made on the CPU.
+      - name: Generate music
+        if: matrix.accel != 'vulkan'
+        run: bash engines/magenta/generate.sh stage cpu
+
+      - name: Package
+        run: scripts/package.sh magenta "${{ needs.source.outputs.version }}" "${{ matrix.target }}" stage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/magenta-')
+    needs: [source, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: https://github.com/${{ needs.source.outputs.repository }}/tree/${{ needs.source.outputs.commit }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
+            --title "audio.cpp for Magenta RealTime 3 ${{ needs.source.outputs.version }}" \
+            --notes "audio.cpp ${{ needs.source.outputs.version }} ($SOURCE): audiocpp_cli with the Magenta RealTime 3 model family, for Linux x64 (glibc 2.35 and newer), Windows x64 and macOS 13.3+ on Apple Silicon (Metal)."
