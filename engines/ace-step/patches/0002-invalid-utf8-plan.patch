@@ -1,0 +1,107 @@
+Drop invalid UTF-8 from the text of the planner, and fail when the plan cannot be written
+
+diff --git a/src/prompt.h b/src/prompt.h
+index 5e839bf..e76a9c6 100644
+--- a/src/prompt.h
++++ b/src/prompt.h
+@@ -31,8 +31,36 @@ struct AcePrompt {
+     std::string vocal_language;
+ };
+ 
++// Drop bytes that are not valid UTF-8. The LM samples byte-level tokens, so its
++// text may hold an incomplete character, which the JSON writer refuses.
++static std::string utf8_drop_invalid(const std::string & s) {
++    std::string out;
++    out.reserve(s.size());
++    for (size_t i = 0; i < s.size();) {
++        unsigned char c   = s[i];
++        size_t        len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
++        bool          ok  = len > 0 && i + len <= s.size();
++        for (size_t k = 1; ok && k < len; k++) {
++            ok = ((unsigned char) s[i + k] & 0xC0) == 0x80;
++        }
++        if (ok && len > 1) {
++            // No overlong forms, surrogates or code points above U+10FFFF
++            int adv;
++            int cp = utf8_codepoint(&s[i], &adv);
++            ok     = cp >= (len == 2 ? 0x80 : len == 3 ? 0x800 : 0x10000) && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF);
++        }
++        if (ok) {
++            out.append(s, i, len);
++        }
++        i += ok ? len : 1;
++    }
++    return out;
++}
++
+ // CoT parsing (extract metadata + lyrics from LLM Phase1 output)
+-static bool parse_cot_and_lyrics(const std::string & text, AcePrompt * out) {
++static bool parse_cot_and_lyrics(const std::string & raw, AcePrompt * out) {
++    const std::string text = utf8_drop_invalid(raw);
++
+     // Extract CoT content between <think>...</think>
+     size_t ts = text.find("<think>");
+     size_t te = text.find("</think>");
+diff --git a/src/request.cpp b/src/request.cpp
+index 8633862..9e489a5 100644
+--- a/src/request.cpp
++++ b/src/request.cpp
+@@ -475,20 +475,29 @@ static yyjson_mut_doc * request_build_doc(const AceRequest * r, bool sparse) {
+ }
+ 
+ bool request_write(const AceRequest * r, const char * path) {
++    yyjson_mut_doc * doc = request_build_doc(r, true);
++    size_t           len;
++    yyjson_write_err err;
++    char * json = yyjson_mut_write_opts(doc, WRITE_FLAGS | YYJSON_WRITE_NEWLINE_AT_END, NULL, &len, &err);
++    yyjson_mut_doc_free(doc);
++    if (!json) {
++        fprintf(stderr, "[Request] ERROR: cannot serialize %s: %s\n", path, err.msg);
++        return false;
++    }
++
+     FILE * f = fopen(path, "w");
+     if (!f) {
+         fprintf(stderr, "[Request] ERROR: cannot write %s\n", path);
++        free(json);
+         return false;
+     }
+-
+-    yyjson_mut_doc * doc = request_build_doc(r, true);
+-    size_t           len;
+-    char *           json = yyjson_mut_write(doc, WRITE_FLAGS | YYJSON_WRITE_NEWLINE_AT_END, &len);
+-    yyjson_mut_doc_free(doc);
+-
+-    fwrite(json, 1, len, f);
++    bool ok = fwrite(json, 1, len, f) == len;
++    ok      = fclose(f) == 0 && ok;
+     free(json);
+-    fclose(f);
++    if (!ok) {
++        fprintf(stderr, "[Request] ERROR: cannot write %s\n", path);
++        return false;
++    }
+ 
+     fprintf(stderr, "[Request] Wrote %s\n", path);
+     return true;
+diff --git a/tools/ace-lm.cpp b/tools/ace-lm.cpp
+index 7b2f636..6911d12 100644
+--- a/tools/ace-lm.cpp
++++ b/tools/ace-lm.cpp
+@@ -179,13 +179,14 @@ int main(int argc, char ** argv) {
+         ext  = base.substr(dot);
+         base = base.substr(0, dot);
+     }
++    bool written = true;
+     for (int b = 0; b < lm_batch_size; b++) {
+         char path[512];
+         snprintf(path, sizeof(path), "%s%d%s", base.c_str(), b, ext.c_str());
+-        request_write(&out[b], path);
++        written = request_write(&out[b], path) && written;
+     }
+ 
+     ace_lm_free(ctx);
+     store_free(store);
+-    return 0;
++    return written ? 0 : 1;
+ }
